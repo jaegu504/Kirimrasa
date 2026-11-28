@@ -13,8 +13,8 @@ android {
         applicationId = "com.wabulk.sender"
         minSdk = 26
         targetSdk = 36
-        versionCode = 19
-        versionName = "2.0.2"
+        versionCode = 20
+        versionName = "2.1.0"
     }
 
     // From v2.0.0 releases are signed with the Kirimrasa release key (~/Documents/Kirimrasa-signing,
