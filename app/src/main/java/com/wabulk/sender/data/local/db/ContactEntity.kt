@@ -38,6 +38,14 @@ data class ContactEntity(
     @ColumnInfo(name = "custom1", defaultValue = "")
     val custom1: String = "",
 
+    // '' or a Relationship code (OLD_FRIEND, NETWORK, PROSPECT); picks the composer template tab
+    @ColumnInfo(name = "relationship", defaultValue = "")
+    val relationship: String = "",
+
+    // What the user knows about this person, for {Konteks}
+    @ColumnInfo(name = "context", defaultValue = "")
+    val context: String = "",
+
     @ColumnInfo(name = "tags_json")
     val tagsJson: String = "[]",
 

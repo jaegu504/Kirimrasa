@@ -62,6 +62,10 @@ class ContactViewModel(application: Application) : AndroidViewModel(application)
     val tags: StateFlow<List<TagEntity>> = repository.allTags
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    // Every contact, unfiltered: personal mode counts recipients per relationship and steps through the selection
+    val allContacts: StateFlow<List<ContactEntity>> = repository.allContacts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     // Filtered contacts based on search query + tag filter
     val contacts: StateFlow<List<ContactEntity>> = combine(
         _searchQuery.debounce(300),
@@ -150,6 +154,25 @@ class ContactViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.updateNickname2(contactId, nickname)
         }
+    }
+
+    fun updateRelationship(contactId: Long, relationship: String) {
+        viewModelScope.launch {
+            repository.updateRelationship(contactId, relationship)
+        }
+    }
+
+    fun updateContext(contactId: Long, context: String) {
+        viewModelScope.launch {
+            repository.updateContext(contactId, context)
+        }
+    }
+
+    /** Writes every contact as CSV (with Hubungan and Konteks); returns how many. */
+    suspend fun exportContactsCsv(out: java.io.OutputStream): Int = withContext(Dispatchers.IO) {
+        val all = repository.getAllContactsList()
+        out.write(CsvContactParser.toCsv(all).toByteArray(Charsets.UTF_8))
+        all.size
     }
 
     fun quickFormatFirstName(contactId: Long) {

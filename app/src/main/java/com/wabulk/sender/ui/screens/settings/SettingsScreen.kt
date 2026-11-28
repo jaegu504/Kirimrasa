@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Security
@@ -91,6 +92,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.wabulk.sender.data.locale.AppLanguage
 import com.wabulk.sender.data.locale.LocalAppStrings
 import com.wabulk.sender.data.locale.settingsTexts
+import com.wabulk.sender.data.locale.personalTexts
+import com.wabulk.sender.data.PersonalStore
 import com.wabulk.sender.domain.model.AccountNode
 import com.wabulk.sender.engine.OnDeviceWhatsAppEngine
 import com.wabulk.sender.engine.model.NodeSession
@@ -146,6 +149,8 @@ fun SettingsScreen(
     val antiBan by viewModel.antiBanConfig.collectAsState()
     val baileysConfig by viewModel.baileysConfig.collectAsState()
     val updateState by UpdateManager.updateState.collectAsState()
+    val personalMode by PersonalStore.enabled.collectAsState()
+    val pt = personalTexts()
 
     var showBreak by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
@@ -341,6 +346,16 @@ fun SettingsScreen(
                 icon = Icons.AutoMirrored.Filled.HelpOutline,
                 iconGradient = TileGradients.Teal,
                 onClick = { showTutorial = true }
+            )
+            RowSeparator()
+            ListRow(
+                title = pt.settingTitle,
+                subtitle = pt.settingCaption,
+                icon = Icons.Default.Person,
+                iconGradient = TileGradients.Blue,
+                onClick = { PersonalStore.setEnabled(!personalMode) },
+                showChevron = false,
+                trailing = { AppleSwitch(checked = personalMode, onCheckedChange = { PersonalStore.setEnabled(it) }) }
             )
         }
 

@@ -101,6 +101,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wabulk.sender.data.locale.LocalAppStrings
 import com.wabulk.sender.data.locale.composerTexts
+import com.wabulk.sender.data.locale.personalTexts
+import com.wabulk.sender.domain.personal.Relationship
+import com.wabulk.sender.theme.AppleSwitch
+import com.wabulk.sender.theme.ListRow
 import com.wabulk.sender.domain.model.AccountNode
 import com.wabulk.sender.domain.model.MediaAttachment
 import com.wabulk.sender.engine.WhatsAppSessionManager
@@ -147,7 +151,11 @@ fun ComposerScreen(
     onOpenContacts: () -> Unit = {},
     totalContactCount: Int? = null,
     previewContactName: String? = null,
-    previewNickname2: String? = null
+    previewNickname2: String? = null,
+    previewContext: String? = null,
+    personalMode: Boolean = false,
+    // Target recipients per relationship code ('' = none), for the template tab counts
+    relationshipCounts: Map<String, Int> = emptyMap()
 ) {
     val c = AppleTheme.colors
     val variableHighlight = remember(c) {
@@ -157,6 +165,7 @@ fun ComposerScreen(
         )
     }
     val t = composerTexts()
+    val pt = personalTexts()
     val strings = LocalAppStrings.current
     val uiState by viewModel.uiState.collectAsState()
     val attachments by viewModel.attachments.collectAsState()
@@ -166,6 +175,10 @@ fun ComposerScreen(
     val node1Session by sessionManager.node1Session.collectAsState()
     val node2Session by sessionManager.node2Session.collectAsState()
     var showOptions by remember { mutableStateOf(false) }
+    // With personal mode off the composer is exactly the old one: back on Umum
+    LaunchedEffect(personalMode) {
+        if (!personalMode && uiState.templateTab != Relationship.NONE) viewModel.selectTemplateTab(Relationship.NONE)
+    }
 
     val toast = { message: String -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }
 
@@ -359,6 +372,50 @@ fun ComposerScreen(
 
         // Message bubbles, each with the files sent alongside it
         SectionHeader(text = t.writeMessage)
+        if (personalMode) {
+            GroupCard {
+                ListRow(
+                    title = pt.templatesTitle,
+                    subtitle = pt.templatesCaption,
+                    onClick = { viewModel.setTemplatesOn(!uiState.templatesOn) },
+                    showChevron = false,
+                    trailing = { AppleSwitch(checked = uiState.templatesOn, onCheckedChange = { viewModel.setTemplatesOn(it) }) }
+                )
+                if (uiState.templatesOn) {
+                    val tabs = listOf(Relationship.NONE) + Relationship.CODES
+                    // A relationship whose tab is empty falls back to Umum, so count those there
+                    val filled = Relationship.CODES.filter { code -> uiState.bubblesFor(code).any { it.text.isNotBlank() } }
+                    val counts = tabs.map { code ->
+                        if (code == Relationship.NONE) relationshipCounts.filterKeys { it !in filled }.values.sum()
+                        else relationshipCounts[code] ?: 0
+                    }
+                    Column(
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SegmentedControl(
+                            options = tabs.map { pt.tabLabel(it) },
+                            selectedIndex = tabs.indexOf(uiState.templateTab).coerceAtLeast(0),
+                            onSelect = { viewModel.selectTemplateTab(tabs[it]) }
+                        )
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            counts.forEach { n ->
+                                Text(
+                                    text = pt.tabCount(n),
+                                    color = c.secondaryLabel,
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        if (uiState.templateTab != Relationship.NONE && uiState.bubbles.none { it.text.isNotBlank() }) {
+                            Text(text = pt.emptyTabFallback, color = c.orangeOnTint, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        }
         // Ids from the last composition: a new id next to all old ones is a user "add";
         // a whole new set is an AI rewrite (new ids), which only fades its text in.
         val currentIds = bubbles.map { it.id }.toSet()
@@ -459,6 +516,9 @@ fun ComposerScreen(
                 TintPill(text = t.addNickname2, background = c.blueTint, content = c.blueOnTint, onClick = { viewModel.insertVariable("{Nickname2}") })
                 TintPill(text = t.addCompany, background = c.orangeTint, content = c.orangeOnTint, onClick = { viewModel.insertVariable("{Company}") })
                 TintPill(text = t.addPromo, background = c.orangeTint, content = c.orangeOnTint, onClick = { viewModel.insertVariable("{Custom_1}") })
+                if (personalMode) {
+                    TintPill(text = pt.addContext, background = c.blueTint, content = c.blueOnTint, onClick = { viewModel.insertVariable("{Konteks}") })
+                }
                 if (bubbles.size < MAX_BUBBLES) {
                     TintPill(text = t.addBubble, background = c.fill, content = c.label, onClick = { viewModel.addBubble("") })
                 }
@@ -535,7 +595,8 @@ fun ComposerScreen(
             bubbles = bubbles,
             attachments = attachments,
             contactName = previewContactName?.takeIf { it.isNotBlank() } ?: t.sampleName,
-            customVariables = uiState.customVariables + (SpintaxParser.NICKNAME2 to previewNickname2.orEmpty())
+            customVariables = uiState.customVariables + (SpintaxParser.NICKNAME2 to previewNickname2.orEmpty()) +
+                (SpintaxParser.KONTEKS to previewContext.orEmpty())
         )
 
         // More options: values for {Company}/{Custom_1}, word-variation help, delay info
@@ -806,7 +867,7 @@ private fun appleFieldColors(): TextFieldColors {
     )
 }
 
-private val VARIABLE_TOKEN = Regex("""\{(Nickname2?|Company|Custom_1)\}""", RegexOption.IGNORE_CASE)
+private val VARIABLE_TOKEN = Regex("""\{(Nickname2?|Company|Custom_1|Konteks)\}""", RegexOption.IGNORE_CASE)
 
 /** Colors {Nickname}/{Nickname2} blue and {Company}/{Custom_1} orange, like the pills that insert them; the text itself is unchanged. */
 private class VariableHighlight(
@@ -817,7 +878,9 @@ private class VariableHighlight(
         val styled = buildAnnotatedString {
             append(text)
             VARIABLE_TOKEN.findAll(text.text).forEach { match ->
-                val style = if (match.groupValues[1].startsWith("Nickname", ignoreCase = true)) nickname else other
+                val name = match.groupValues[1]
+                // {Konteks} is about the person, like the nicknames
+                val style = if (name.startsWith("Nickname", ignoreCase = true) || name.equals("Konteks", ignoreCase = true)) nickname else other
                 addStyle(style, match.range.first, match.range.last + 1)
             }
         }

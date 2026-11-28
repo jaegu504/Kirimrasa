@@ -53,7 +53,7 @@ class ContactSyncEngine(
                 )
                 newCount++
             } else {
-                // Existing contact — update rawName and lookupKey but PRESERVE nickname, tags, selection
+                // Existing contact — update rawName and lookupKey but PRESERVE nickname, tags, selection, relationship, context
                 if (existing.rawName != pbContact.displayName || existing.systemLookupKey != pbContact.lookupKey) {
                     contactDao.update(
                         existing.copy(

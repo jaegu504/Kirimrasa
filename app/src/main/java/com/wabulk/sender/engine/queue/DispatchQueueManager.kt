@@ -560,7 +560,8 @@ class DispatchQueueManager private constructor(
                     variables = mapOf(
                         "Company" to effectiveCompany,
                         "Custom_1" to effectiveCustom1,
-                        SpintaxParser.NICKNAME2 to contact.customNickname2
+                        SpintaxParser.NICKNAME2 to contact.customNickname2,
+                        SpintaxParser.KONTEKS to contact.context
                     )
                 )
             }

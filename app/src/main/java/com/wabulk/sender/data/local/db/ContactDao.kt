@@ -50,6 +50,12 @@ interface ContactDao {
     @Query("UPDATE contacts SET custom_nickname2 = :nickname WHERE id = :contactId")
     suspend fun updateNickname2(contactId: Long, nickname: String)
 
+    @Query("UPDATE contacts SET relationship = :relationship WHERE id = :contactId")
+    suspend fun updateRelationship(contactId: Long, relationship: String)
+
+    @Query("UPDATE contacts SET context = :context WHERE id = :contactId")
+    suspend fun updateContext(contactId: Long, context: String)
+
     @Query("UPDATE contacts SET is_selected = :selected WHERE id = :contactId")
     suspend fun updateSelection(contactId: Long, selected: Boolean)
 

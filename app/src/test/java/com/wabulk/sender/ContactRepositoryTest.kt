@@ -101,6 +101,18 @@ class FakeContactDao : ContactDao {
         updateFlow()
     }
 
+    override suspend fun updateRelationship(contactId: Long, relationship: String) {
+        val index = contactsList.indexOfFirst { it.id == contactId }
+        if (index >= 0) contactsList[index] = contactsList[index].copy(relationship = relationship)
+        updateFlow()
+    }
+
+    override suspend fun updateContext(contactId: Long, context: String) {
+        val index = contactsList.indexOfFirst { it.id == contactId }
+        if (index >= 0) contactsList[index] = contactsList[index].copy(context = context)
+        updateFlow()
+    }
+
     override suspend fun updateNickname(contactId: Long, nickname: String) {
         val index = contactsList.indexOfFirst { it.id == contactId }
         if (index >= 0) {

@@ -79,6 +79,12 @@ import com.wabulk.sender.domain.model.AccountNode
 import com.wabulk.sender.domain.model.MessageBubble
 import com.wabulk.sender.domain.spintax.SpintaxParser
 import com.wabulk.sender.engine.queue.DispatchQueueManager
+import com.wabulk.sender.domain.personal.CampaignDefaults
+import com.wabulk.sender.domain.personal.buildReviewEntry
+import com.wabulk.sender.ui.screens.personal.EditPersonScreen
+import com.wabulk.sender.ui.screens.personal.FillContextScreen
+import com.wabulk.sender.ui.screens.personal.ReviewScreen
+import com.wabulk.sender.ui.screens.personal.ReviewSession
 import com.wabulk.sender.engine.queue.model.QueueItem
 import com.wabulk.sender.engine.queue.model.QueueTaskStatus
 import com.wabulk.sender.ui.navigation.EmeraldBottomNav
@@ -106,6 +112,23 @@ fun MainScreen(
     val queueItems by DispatchQueueManager.getInstance().queueItems.collectAsState()
     val pendingQueueCount = queueItems.count { it.status == QueueTaskStatus.PENDING || it.status == QueueTaskStatus.TYPING }
     val scope = rememberCoroutineScope()
+
+    // Optional "personal message per contact" mode
+    val personalMode by com.wabulk.sender.data.PersonalStore.enabled.collectAsState()
+    val allContacts by contactViewModel.allContacts.collectAsState()
+    var showFillContext by remember { mutableStateOf(false) }
+    var reviewSession by remember { mutableStateOf<ReviewSession?>(null) }
+    var editIndex by remember { mutableStateOf<Int?>(null) }
+    val campaignTargets = allContacts.filter { it.isSelected }.ifEmpty { allContacts }
+    val startBroadcast = { items: List<com.wabulk.sender.engine.queue.model.QueueItem> ->
+        val formattedDate = java.text.SimpleDateFormat("dd MMM HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+        DispatchQueueManager.getInstance().enqueueBroadcast(
+            items = items,
+            context = context,
+            campaignTitle = "Broadcast $formattedDate"
+        )
+        currentTab = ScreenTab.QUEUE
+    }
 
     val neuColors = LocalNeumorphicColors.current
     val currentThemeMode by ThemeManager.themeMode.collectAsState()
@@ -189,6 +212,9 @@ fun MainScreen(
                         },
                         previewNickname2 = contacts.firstOrNull { it.isSelected }?.customNickname2,
                         selectedContactCount = selectedCount,
+                        previewContext = contacts.firstOrNull { it.isSelected }?.context,
+                        personalMode = personalMode,
+                        relationshipCounts = campaignTargets.groupingBy { it.relationship }.eachCount(),
                         onLaunchCampaign = {
                             scope.launch {
                                 val targetContacts = contactViewModel.getTargetContactsForCampaign()
@@ -196,12 +222,15 @@ fun MainScreen(
 
                                 val companyVal = composerViewModel.uiState.value.customVariables["Company"].orEmpty()
                                 val custom1Val = composerViewModel.uiState.value.customVariables["Custom_1"].orEmpty()
-                                val bubbles = composerViewModel.uiState.value.bubbles.filter { it.text.isNotBlank() }
+                                // Umum; with personal templates on, [bubbles] may hold another open tab
+                                val bubbles = composerViewModel.uiState.value.generalBubbles.filter { it.text.isNotBlank() }
+                                val tabs = if (personalMode && composerViewModel.uiState.value.templatesOn) composerViewModel.uiState.value.relationTabs else emptyMap()
+                                val tabsHaveText = tabs.values.any { tab -> tab.any { it.text.isNotBlank() } }
                                 val attachments = composerViewModel.attachments.value
                                 val mediaUris = attachments.map { it.uriString }
                                 val mediaPlacements = attachments.map { it.bubbleIndex }
                                 // Nothing to send: never fall back to a template that would reach real contacts
-                                if (bubbles.isEmpty() && mediaUris.isEmpty()) return@launch
+                                if (bubbles.isEmpty() && mediaUris.isEmpty() && !tabsHaveText) return@launch
                                 com.wabulk.sender.data.LastMessageStore.save(bubbles.map { it.text })
                                 val selectedAccount = composerViewModel.uiState.value.selectedAccount
                                 val queueItems = targetContacts.mapIndexed { idx, c ->
@@ -223,24 +252,69 @@ fun MainScreen(
                                         } else null
                                     )
                                 }
-                                val formattedDate = java.text.SimpleDateFormat("dd MMM HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
-                                DispatchQueueManager.getInstance().enqueueBroadcast(
-                                    items = queueItems,
-                                    context = context,
-                                    campaignTitle = "Broadcast $formattedDate"
-                                )
-                                currentTab = ScreenTab.QUEUE
+                                if (personalMode) {
+                                    // Review first: every message is built and locked here, and exactly these go out
+                                    val defaults = CampaignDefaults(companyVal, custom1Val)
+                                    composerViewModel.saveTemplateTabs()
+                                    reviewSession = ReviewSession(
+                                        targetContacts.zip(queueItems).map { (c, item) ->
+                                            val entry = buildReviewEntry(c, item, tabs, bubbles, defaults)
+                                            // Nothing to send to this person (their template is empty): start skipped
+                                            if (entry.item.bubbleTexts.none { it.isNotBlank() } && entry.item.mediaUris.isEmpty()) entry.copy(skipped = true) else entry
+                                        },
+                                        defaults
+                                    )
+                                    return@launch
+                                }
+                                startBroadcast(queueItems)
                             }
                         }
                     )
                     ScreenTab.CONTACTS -> ContactManagerScreen(
                         viewModel = contactViewModel,
-                        onUseSelection = { currentTab = ScreenTab.COMPOSE }
+                        onUseSelection = { currentTab = ScreenTab.COMPOSE },
+                        personalMode = personalMode,
+                        onFillContext = { showFillContext = true }
                     )
                     ScreenTab.QUEUE -> LiveQueueScreen()
                     ScreenTab.SETTINGS -> SettingsScreen(
                         currentLanguage = currentLanguage,
                         onLanguageSelected = { localizationManager.setLanguage(it) }
+                    )
+                }
+            }
+
+            if (showFillContext && personalMode) {
+                FillContextScreen(
+                    contacts = allContacts.filter { it.isSelected },
+                    onSaveRelationship = { id, code -> contactViewModel.updateRelationship(id, code) },
+                    onSaveContext = { id, text -> contactViewModel.updateContext(id, text) },
+                    onDone = { showFillContext = false }
+                )
+            }
+
+            reviewSession?.let { session ->
+                ReviewScreen(
+                    session = session,
+                    onEdit = { editIndex = it },
+                    onSend = {
+                        val items = session.itemsToSend()
+                        reviewSession = null
+                        if (items.isNotEmpty()) startBroadcast(items)
+                    },
+                    onClose = { reviewSession = null }
+                )
+                editIndex?.let { i ->
+                    val entry = session.entries[i]
+                    EditPersonScreen(
+                        entry = entry,
+                        defaults = session.defaults,
+                        onCancel = { editIndex = null },
+                        onSave = { newContext, saveToContact, template, edited ->
+                            session.applyEdit(i, newContext, template, edited)
+                            if (saveToContact) contactViewModel.updateContext(entry.contact.id, newContext)
+                            editIndex = null
+                        }
                     )
                 }
             }

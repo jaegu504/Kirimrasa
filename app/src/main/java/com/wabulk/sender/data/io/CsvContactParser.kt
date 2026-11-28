@@ -2,6 +2,9 @@ package com.wabulk.sender.data.io
 
 import com.wabulk.sender.data.locale.LocalizationManager
 import com.wabulk.sender.data.local.db.ContactEntity
+import com.wabulk.sender.data.repository.ContactRepository
+import com.wabulk.sender.data.locale.IndonesianPersonalTexts
+import com.wabulk.sender.domain.personal.Relationship
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 
@@ -11,7 +14,9 @@ data class ParsedContact(
     val customNickname: String = "",
     val company: String = "",
     val custom1: String = "",
-    val tags: List<String> = emptyList()
+    val tags: List<String> = emptyList(),
+    val relationship: String = "",
+    val context: String = ""
 ) {
     fun toContactEntity(): ContactEntity {
         val jsonTags = if (tags.isEmpty()) {
@@ -27,6 +32,8 @@ data class ParsedContact(
             customNickname = customNickname,
             company = company,
             custom1 = custom1,
+            relationship = relationship,
+            context = context,
             tagsJson = jsonTags
         )
     }
@@ -77,9 +84,30 @@ object CsvContactParser {
         "group", "groups", "kategoriler"
     )
 
+    private val CONTEXT_HEADERS = setOf("konteks", "context", "baglam", "bağlam")
+
+    private val RELATIONSHIP_HEADERS = setOf("hubungan", "relationship", "iliski", "ilişki")
+
     private enum class ColumnType {
-        NAME, PHONE, NICKNAME, COMPANY, CUSTOM1, TAGS
+        NAME, PHONE, NICKNAME, COMPANY, CUSTOM1, TAGS, CONTEXT, RELATIONSHIP
     }
+
+    /** Contacts as CSV with the same headers the importer reads; Tag stays last so its extra-cell rule holds. */
+    fun toCsv(contacts: List<ContactEntity>): String {
+        val sb = StringBuilder("Nama,No Telepon,Panggilan,Perusahaan,Custom_1,Hubungan,Konteks,Tag\r\n")
+        for (c in contacts) {
+            val relationship = if (c.relationship.isBlank()) "" else IndonesianPersonalTexts.relationshipLabel(c.relationship)
+            listOf(
+                c.rawName, c.phoneNumber, c.customNickname, c.company, c.custom1, relationship, c.context,
+                ContactRepository.parseTagsJson(c.tagsJson).joinToString(";")
+            ).joinTo(sb, ",") { escapeField(it) }
+            sb.append("\r\n")
+        }
+        return sb.toString()
+    }
+
+    private fun escapeField(value: String): String =
+        if (value.any { it == '"' || it == ',' || it == ';' || it == '\n' || it == '\r' }) "\"" + value.replace("\"", "\"\"") + "\"" else value
 
     fun parseCsv(inputStream: InputStream): CsvParseResult {
         return try {
@@ -116,6 +144,8 @@ object CsvContactParser {
         val compIndex = columnMap[ColumnType.COMPANY]
         val custom1Index = columnMap[ColumnType.CUSTOM1]
         val tagsIndex = columnMap[ColumnType.TAGS]
+        val contextIndex = columnMap[ColumnType.CONTEXT]
+        val relationshipIndex = columnMap[ColumnType.RELATIONSHIP]
 
         val contacts = mutableListOf<ParsedContact>()
         var rowCount = 0
@@ -156,7 +186,9 @@ object CsvContactParser {
                     customNickname = nickname,
                     company = company,
                     custom1 = custom1,
-                    tags = tags
+                    tags = tags,
+                    relationship = Relationship.parse(if (relationshipIndex != null) row.getOrElse(relationshipIndex) { "" } else ""),
+                    context = (if (contextIndex != null) row.getOrElse(contextIndex) { "" } else "").trim()
                 )
             )
         }
@@ -263,6 +295,8 @@ object CsvContactParser {
                 candidate in COMPANY_HEADERS -> ColumnType.COMPANY
                 candidate in CUSTOM1_HEADERS -> ColumnType.CUSTOM1
                 candidate in TAGS_HEADERS -> ColumnType.TAGS
+                candidate in CONTEXT_HEADERS -> ColumnType.CONTEXT
+                candidate in RELATIONSHIP_HEADERS -> ColumnType.RELATIONSHIP
                 else -> null
             }
         }

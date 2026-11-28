@@ -23,7 +23,9 @@ data class BackupContact(
     val company: String = "",
     val custom1: String = "",
     val tags: List<String> = emptyList(),
-    val lookupKey: String = ""
+    val lookupKey: String = "",
+    val relationship: String = "",
+    val context: String = ""
 )
 
 @Serializable
@@ -82,7 +84,9 @@ object BackupManager {
         company = contact.company,
         custom1 = contact.custom1,
         tags = ContactRepository.parseTagsJson(contact.tagsJson),
-        lookupKey = contact.systemLookupKey
+        lookupKey = contact.systemLookupKey,
+        relationship = contact.relationship,
+        context = contact.context
     )
 
     /**
@@ -99,7 +103,9 @@ object BackupManager {
                 customNickname2 = b.nickname2,
                 company = b.company,
                 custom1 = b.custom1,
-                tagsJson = json.encodeToString(b.tags.distinct())
+                tagsJson = json.encodeToString(b.tags.distinct()),
+                relationship = b.relationship,
+                context = b.context
             )
         }
         val tags = (ContactRepository.parseTagsJson(existing.tagsJson) + b.tags).distinct()
@@ -108,6 +114,8 @@ object BackupManager {
             customNickname2 = b.nickname2.ifBlank { existing.customNickname2 },
             company = b.company.ifBlank { existing.company },
             custom1 = b.custom1.ifBlank { existing.custom1 },
+            relationship = b.relationship.ifBlank { existing.relationship },
+            context = b.context.ifBlank { existing.context },
             tagsJson = json.encodeToString(tags)
         )
     }

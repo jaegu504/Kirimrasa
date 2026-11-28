@@ -38,6 +38,10 @@ class ContactRepository(
         contactDao.updateNickname2(contactId, nickname)
     }
 
+    suspend fun updateRelationship(contactId: Long, relationship: String) = contactDao.updateRelationship(contactId, relationship)
+
+    suspend fun updateContext(contactId: Long, context: String) = contactDao.updateContext(contactId, context.trim())
+
     suspend fun getAllContactsList(): List<ContactEntity> = contactDao.getAll()
 
     suspend fun toggleSelection(contactId: Long, selected: Boolean) {

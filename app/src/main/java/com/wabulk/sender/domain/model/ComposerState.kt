@@ -1,5 +1,7 @@
 package com.wabulk.sender.domain.model
 
+import com.wabulk.sender.domain.personal.Relationship
+
 enum class AccountNode {
     PERSONAL,
     BUSINESS,
@@ -20,8 +22,29 @@ data class ComposerState(
     val customVariables: Map<String, String> = mapOf(
         "Company" to "KirimRasa",
         "Custom_1" to "PROMO30"
-    )
+    ),
+    // Personal mode: one template per relationship. [bubbles] always holds the open tab ('' = Umum);
+    // the other tabs wait in [tabBubbles], so editing, variables and AI keep working on [bubbles].
+    val templatesOn: Boolean = false,
+    val templateTab: String = Relationship.NONE,
+    val tabBubbles: Map<String, List<MessageBubble>> = emptyMap()
 ) {
+    fun bubblesFor(tab: String): List<MessageBubble> = if (tab == templateTab) bubbles else tabBubbles[tab].orEmpty()
+
+    val generalBubbles: List<MessageBubble> get() = bubblesFor(Relationship.NONE)
+
+    val relationTabs: Map<String, List<MessageBubble>> get() = Relationship.CODES.associateWith { bubblesFor(it) }
+
+    fun switchTab(tab: String): ComposerState {
+        if (tab == templateTab) return this
+        val stash = tabBubbles + (templateTab to bubbles)
+        return copy(
+            templateTab = tab,
+            bubbles = stash[tab]?.takeIf { it.isNotEmpty() } ?: listOf(MessageBubble(order = 0, text = "")),
+            tabBubbles = stash - tab
+        )
+    }
+
     val totalCharCount: Int
         get() = bubbles.sumOf { it.text.length }
 

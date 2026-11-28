@@ -6,6 +6,7 @@ import kotlin.random.Random
 object SpintaxParser {
 
     const val NICKNAME2 = "Nickname2"
+    const val KONTEKS = "Konteks"
 
     // Matches spintax options like {Halo|Hai|Pagi} but ignores variable tokens like {Nickname}
     private val SPINTAX_REGEX = Regex("""\{([^{}]+?\|[^{}]+?)\}""")

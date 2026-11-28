@@ -2,6 +2,8 @@ package com.wabulk.sender.ui.screens.composer
 
 import com.wabulk.sender.domain.model.MAX_BUBBLES
 import com.wabulk.sender.data.LastMessageStore
+import com.wabulk.sender.data.PersonalStore
+import com.wabulk.sender.domain.personal.Relationship
 import com.wabulk.sender.data.locale.LocalizationManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -26,7 +28,11 @@ class ComposerViewModel(
         ComposerState(
             bubbles = LastMessageStore.load()
                 .mapIndexed { index, text -> MessageBubble(order = index, text = text) }
-                .ifEmpty { listOf(MessageBubble(order = 0, text = "")) }
+                .ifEmpty { listOf(MessageBubble(order = 0, text = "")) },
+            templatesOn = PersonalStore.loadTabsOn(),
+            tabBubbles = PersonalStore.loadTabs().mapValues { (_, texts) ->
+                texts.mapIndexed { index, text -> MessageBubble(order = index, text = text) }
+            }
         )
     )
     val uiState: StateFlow<ComposerState> = _uiState.asStateFlow()
@@ -65,6 +71,27 @@ class ComposerViewModel(
 
     fun updateCustomVariable(key: String, value: String) {
         _uiState.value = _uiState.value.updateCustomVariable(key, value)
+    }
+
+    /** Personal mode: turning per-relationship templates off goes back to Umum, the one that is sent. */
+    fun setTemplatesOn(on: Boolean) {
+        _uiState.value = _uiState.value.switchTab(Relationship.NONE).copy(templatesOn = on)
+        saveTemplateTabs()
+    }
+
+    fun selectTemplateTab(tab: String) {
+        activeBubbleId = null
+        _uiState.value = _uiState.value.switchTab(tab)
+        saveTemplateTabs()
+    }
+
+    /** Keeps the relationship tabs across restarts; Umum is kept by LastMessageStore when sending. */
+    fun saveTemplateTabs() {
+        val state = _uiState.value
+        PersonalStore.saveTabs(
+            state.templatesOn,
+            state.relationTabs.mapValues { (_, bubbles) -> bubbles.map { it.text }.filter { it.isNotBlank() } }
+        )
     }
 
     fun selectAccount(account: AccountNode) {

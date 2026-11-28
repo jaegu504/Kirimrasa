@@ -102,6 +102,7 @@ import com.wabulk.sender.data.local.db.ContactEntity
 import com.wabulk.sender.data.locale.ContactsTexts
 import com.wabulk.sender.data.locale.LocalAppStrings
 import com.wabulk.sender.data.locale.contactsTexts
+import com.wabulk.sender.data.locale.personalTexts
 import com.wabulk.sender.data.repository.ContactRepository
 import com.wabulk.sender.theme.AppleTheme
 import com.wabulk.sender.theme.GroupCard
@@ -122,9 +123,13 @@ private val NOTES_IN_BRACKETS = Regex("\\(.*?\\)")
 fun ContactManagerScreen(
     viewModel: ContactViewModel,
     modifier: Modifier = Modifier,
-    onUseSelection: () -> Unit = {}
+    onUseSelection: () -> Unit = {},
+    // Personal mode: "Isi konteks" for the selection and CSV export
+    personalMode: Boolean = false,
+    onFillContext: () -> Unit = {}
 ) {
     val t = contactsTexts()
+    val pt = personalTexts()
     val strings = LocalAppStrings.current
     val c = AppleTheme.colors
     val context = LocalContext.current
@@ -348,7 +353,9 @@ fun ContactManagerScreen(
                 labelText = t.giveLabel,
                 useText = t.use,
                 onLabel = { showBatchTagDialog = true },
-                onUse = onUseSelection
+                onUse = onUseSelection,
+                contextText = if (personalMode) pt.fillContext else null,
+                onContext = onFillContext
             )
         }
     }
@@ -405,7 +412,8 @@ fun ContactManagerScreen(
             t = t,
             onDismiss = { showImportCsvDialog = false },
             onImportFile = { stream -> viewModel.importContactsFromStream(stream) },
-            onImportSample = { viewModel.importSampleCsv() }
+            onImportSample = { viewModel.importSampleCsv() },
+            onExport = if (personalMode) { out -> viewModel.exportContactsCsv(out) } else null
         )
     }
 }
@@ -714,7 +722,9 @@ private fun SelectionBar(
     useText: String,
     onLabel: () -> Unit,
     onUse: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    contextText: String? = null,
+    onContext: () -> Unit = {}
 ) {
     val c = AppleTheme.colors
     val shape = RoundedCornerShape(20.dp)
@@ -746,6 +756,9 @@ private fun SelectionBar(
             )
         }
         FilledButton(text = labelText, onClick = onLabel, background = Color.White.copy(alpha = 0.14f))
+        if (contextText != null) {
+            FilledButton(text = contextText, onClick = onContext, background = Color.White.copy(alpha = 0.14f))
+        }
         FilledButton(text = useText, onClick = onUse)
     }
 }
@@ -1015,8 +1028,10 @@ private fun ImportCsvDialog(
     t: ContactsTexts,
     onDismiss: () -> Unit,
     onImportFile: suspend (java.io.InputStream) -> CsvParseResult,
-    onImportSample: suspend () -> CsvParseResult
+    onImportSample: suspend () -> CsvParseResult,
+    onExport: (suspend (java.io.OutputStream) -> Int)? = null
 ) {
+    val pt = personalTexts()
     val strings = LocalAppStrings.current
     val c = AppleTheme.colors
     val context = LocalContext.current
@@ -1056,6 +1071,22 @@ private fun ImportCsvDialog(
         }
     }
 
+    val csvExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri: Uri? ->
+        if (uri != null && onExport != null) {
+            coroutineScope.launch {
+                try {
+                    val count = withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri) }
+                        ?.use { onExport(it) }
+                    isSuccess = count != null
+                    lastImportStatus = if (count != null) pt.exported(count) else strings.csvOpenFailed
+                } catch (e: Exception) {
+                    isSuccess = false
+                    lastImportStatus = strings.failedWith(e.message.orEmpty())
+                }
+            }
+        }
+    }
+
     SheetDialog(title = t.importCsv, subtitle = t.importDesc, closeText = t.close, onDismiss = onDismiss) {
         FilledButton(
             text = t.importPickFile,
@@ -1071,6 +1102,16 @@ private fun ImportCsvDialog(
             onClick = { coroutineScope.launch { showResult(onImportSample()) } },
             modifier = Modifier.fillMaxWidth()
         )
+        if (onExport != null) {
+            FilledButton(
+                text = pt.exportCsv,
+                icon = Icons.Default.FileUpload,
+                background = c.blueTint,
+                content = c.blueOnTint,
+                onClick = { csvExportLauncher.launch("kirimrasa-kontak.csv") },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         lastImportStatus?.let { status ->
             Text(
                 text = status,
