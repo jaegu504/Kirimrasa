@@ -4,8 +4,8 @@ const { WebSocketServer } = require('ws');
 const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
-const pino = require('pino');
 const crypto = require('crypto');
+const pino = require('pino');
 const os = require('os');
 
 // Upload each media file to WhatsApp once and reuse it for every contact: Render bills outbound bandwidth.
@@ -101,12 +101,21 @@ if (!fs.existsSync(SESSIONS_DIR)) {
     fs.mkdirSync(SESSIONS_DIR, { recursive: true });
 }
 
-app.use(cors());
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
-
 // Logger
 const logger = pino({ level: process.env.LOG_LEVEL || 'warn' });
+
+app.use(cors());
+
+// Web version (on when APP_PASSWORD or API_KEY is set; a gateway with only API_KEY then serves Sapa
+// with that key as its password, so any Kirimrasa gateway works with Sapa banyak). Mounted before the 50 MB body parsers so its
+// routes use their own smaller limits; it also serves web/index.html at "/".
+// Returns the reply/receipt tracking hooks the socket events below feed.
+const web = process.env.APP_PASSWORD || process.env.API_KEY ? require('./webapp').mount(app, {
+    ensureConnected, sendMessage, requestPairing, disconnectNode, nodeStatus, markUnavailable, SESSIONS_DIR, logger
+}) : null;
+
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // Health & Uptime Ping Endpoints
 app.get('/', (req, res) => {
@@ -205,15 +214,36 @@ function normalizePhone(phone) {
     return clean;
 }
 
-// Authentication middleware
-function isAuthorized(headers) {
+// Authentication middleware. The Android app may also use the web password (APP_PASSWORD) as
+// its key, so a friend only has to copy the server address and the password they chose.
+const APP_PASSWORD = process.env.APP_PASSWORD || '';
+const keyFailures = new Map(); // ip -> { count, since }
+
+function sameSecret(given, expected) {
+    if (!expected) return false;
+    const a = crypto.createHash('sha256').update(given).digest();
+    const b = crypto.createHash('sha256').update(expected).digest();
+    return crypto.timingSafeEqual(a, b);
+}
+
+function isAuthorized(headers, ip = '') {
     if (!API_KEY) return true;
-    const authHeader = headers['authorization'];
-    return !!authHeader && authHeader.replace(/^Bearer\s+/i, '').trim() === API_KEY.trim();
+    const f = keyFailures.get(ip);
+    if (f && f.count >= 10 && Date.now() - f.since < 60000) return false;
+    const given = (headers['authorization'] || '').replace(/^Bearer\s+/i, '').trim();
+    const ok = !!given && (sameSecret(given, API_KEY.trim()) || sameSecret(given, APP_PASSWORD.trim()));
+    if (ok) {
+        keyFailures.delete(ip);
+    } else if (given) {
+        // Slow down guessing of the (user-chosen) password: 10 wrong keys per IP per minute
+        const fresh = !f || Date.now() - f.since >= 60000;
+        keyFailures.set(ip, fresh ? { count: 1, since: Date.now() } : { count: f.count + 1, since: f.since });
+    }
+    return ok;
 }
 
 function authMiddleware(req, res, next) {
-    if (isAuthorized(req.headers)) return next();
+    if (isAuthorized(req.headers, req.ip)) return next();
     return res.status(401).json({ error: 'Unauthorized: Invalid API Key' });
 }
 
@@ -413,7 +443,13 @@ async function getOrCreateSocket(nodeId, phoneNumber = null) {
                 saveMessageToStore(msg.key.id, msg.message);
             }
         }
+        if (web) {
+            const lidToPn = lid => sock.signalRepository?.lidMapping?.getPNForLID?.(lid);
+            web.onMessages(messages, lidToPn).catch(err => logger.warn({ nodeId, err: err.message }, 'Reply tracking failed'));
+        }
     });
+    sock.ev.on('messages.update', updates => web?.onUpdates(updates));
+    sock.ev.on('message-receipt.update', receipts => web?.onReceipts(receipts));
 
     sock.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect } = update;
@@ -485,6 +521,38 @@ async function getOrCreateSocket(nodeId, phoneNumber = null) {
     return node;
 }
 
+/** Returns { code } with a fresh 8-char pairing code, or { alreadyConnected: true }. Throws on failure. */
+async function requestPairing(nodeId, cleanPhone) {
+    const sessionPath = path.join(SESSIONS_DIR, `node_${nodeId}`);
+    // Not logged in yet: drop the old socket and credentials so pairing starts clean
+    const existing = nodeMap.get(nodeId);
+    if (!existing?.sock && hasRegisteredCreds(nodeId)) {
+        return { alreadyConnected: true };
+    }
+    if (!existing?.sock?.authState?.creds?.registered) {
+        if (existing?.sock) {
+            const oldSock = existing.sock;
+            existing.sock = null;
+            existing.status = 'DISCONNECTED';
+            try { oldSock.end(undefined); } catch (_) {}
+        }
+        if (fs.existsSync(sessionPath)) {
+            fs.rmSync(sessionPath, { recursive: true, force: true });
+        }
+    }
+
+    const node = await getOrCreateSocket(nodeId, cleanPhone);
+    node.phoneNumber = cleanPhone;
+
+    // Give socket a brief moment to connect to WA WebSocket
+    await delay(2000);
+
+    if (node.sock.authState.creds.registered) return { alreadyConnected: true };
+    const code = await node.sock.requestPairingCode(cleanPhone);
+    logger.info({ nodeId, cleanPhone, code }, 'Pairing code generated');
+    return { code };
+}
+
 // REST ROUTES
 
 // 2. Request Pairing Code (8 digits)
@@ -499,33 +567,8 @@ app.post('/api/nodes/:nodeId/pair', authMiddleware, async (req, res) => {
     const cleanPhone = normalizePhone(phoneNumber);
 
     try {
-        const sessionPath = path.join(SESSIONS_DIR, `node_${nodeId}`);
-        // Not logged in yet: drop the old socket and credentials so pairing starts clean
-        const existing = nodeMap.get(nodeId);
-        if (!existing?.sock && hasRegisteredCreds(nodeId)) {
-            return res.json({ success: true, status: 'ALREADY_CONNECTED', message: 'Perangkat sudah terhubung' });
-        }
-        if (!existing?.sock?.authState?.creds?.registered) {
-            if (existing?.sock) {
-                const oldSock = existing.sock;
-                existing.sock = null;
-                existing.status = 'DISCONNECTED';
-                try { oldSock.end(undefined); } catch (_) {}
-            }
-            if (fs.existsSync(sessionPath)) {
-                fs.rmSync(sessionPath, { recursive: true, force: true });
-            }
-        }
-
-        const node = await getOrCreateSocket(nodeId, cleanPhone);
-        node.phoneNumber = cleanPhone;
-
-        // Give socket a brief moment to connect to WA WebSocket
-        await delay(2000);
-
-        if (!node.sock.authState.creds.registered) {
-            const code = await node.sock.requestPairingCode(cleanPhone);
-            logger.info({ nodeId, cleanPhone, code }, 'Pairing code generated');
+        const { code, alreadyConnected } = await requestPairing(nodeId, cleanPhone);
+        if (!alreadyConnected) {
             return res.json({
                 success: true,
                 code: code,
@@ -549,22 +592,25 @@ app.post('/api/nodes/:nodeId/pair', authMiddleware, async (req, res) => {
 });
 
 // 3. Node Connection Status
-app.get('/api/nodes/:nodeId/status', authMiddleware, async (req, res) => {
-    const { nodeId } = req.params;
+function nodeStatus(nodeId) {
     let node = nodeMap.get(nodeId);
 
     // Status checks never open the socket (that would keep the device "Active"); a logged-in
     // account without a live socket is STANDBY and wakes on the next send
     const sleeping = !node?.sock && hasRegisteredCreds(nodeId);
     const status = sleeping ? 'STANDBY' : (node ? node.status : 'DISCONNECTED');
-    return res.json({
+    return {
         nodeId,
         status,
         phoneNumber: node?.phoneNumber || '',
         registered: (sleeping || node?.sock?.user || node?.sock?.authState?.creds?.registered) ? true : false,
         problem: nodeProblem(node),
         restrictedUntil: restrictedUntil(node)
-    });
+    };
+}
+
+app.get('/api/nodes/:nodeId/status', authMiddleware, async (req, res) => {
+    return res.json(nodeStatus(req.params.nodeId));
 });
 
 // Export Session for client-side persistence (survives Render ephemeral restarts)
@@ -640,6 +686,76 @@ app.post('/api/nodes/:nodeId/session', authMiddleware, async (req, res) => {
     }
 });
 
+/** Sends text, or media ({ buffer, mimeType, fileName }) with the text as caption, to clean digits. */
+async function sendOnNode(node, cleanPhone, message, media) {
+    if (!(await isOnWhatsApp(node, cleanPhone))) {
+        throw Object.assign(new Error('NOT_ON_WHATSAPP'), { code: 'NOT_ON_WHATSAPP' });
+    }
+    const jid = `${cleanPhone}@s.whatsapp.net`;
+    let sentMessage;
+    if (media) {
+        const { mimeType, fileName } = media;
+        const mediaRef = media.file ? { url: media.file } : mediaSource(media.buffer);
+        const isImage = mimeType.startsWith('image/') || /\.(jpe?g|png|webp|gif)$/i.test(fileName);
+        const isVideo = mimeType.startsWith('video/') || /\.(mp4|mov|avi|mkv|3gp)$/i.test(fileName);
+        const isAudio = mimeType.startsWith('audio/') || /\.(mp3|ogg|wav|m4a|aac)$/i.test(fileName);
+
+        if (isImage) {
+            sentMessage = await node.sock.sendMessage(jid, {
+                image: mediaRef,
+                caption: message || undefined,
+                mimetype: mimeType
+            });
+        } else if (isVideo) {
+            sentMessage = await node.sock.sendMessage(jid, {
+                video: mediaRef,
+                caption: message || undefined,
+                mimetype: mimeType
+            });
+        } else if (isAudio) {
+            sentMessage = await node.sock.sendMessage(jid, {
+                audio: mediaRef,
+                mimetype: mimeType,
+                ptt: false
+            });
+        } else {
+            sentMessage = await node.sock.sendMessage(jid, {
+                document: mediaRef,
+                mimetype: mimeType,
+                fileName: fileName,
+                caption: message || undefined
+            });
+        }
+    }
+
+    // If no media was sent, send as text
+    if (!sentMessage) {
+        sentMessage = await node.sock.sendMessage(jid, { text: message || '' });
+    }
+
+    if (sentMessage?.key?.id && sentMessage?.message) {
+        rememberSent(node.id, sentMessage.key.id, sentMessage.message);
+        node.pendingCatchup = true;
+    }
+
+    // Return to background presence so phone notification vibrations aren't muted
+    try {
+        await markUnavailable(node.sock);
+    } catch (_) {}
+    return sentMessage;
+}
+
+/** Wakes the node if needed and sends; throws an Error with code NOT_CONNECTED when it can't. */
+async function sendMessage(nodeId, cleanPhone, text, media) {
+    const node = await ensureConnected(nodeId).catch(() => null);
+    if (!node || !node.sock || node.status !== 'CONNECTED') {
+        const problem = nodeProblem(nodeMap.get(nodeId));
+        if (problem) throw Object.assign(new Error(REFUSED_TEXT[problem]), { code: problem });
+        throw Object.assign(new Error('NOT_CONNECTED'), { code: 'NOT_CONNECTED' });
+    }
+    return sendOnNode(node, cleanPhone, text, media);
+}
+
 // Upload a file once per campaign. Sends then name it "kirimrasa-media:<id>" instead of
 // carrying the bytes for every contact, which saves the phone's data and the server's memory.
 app.post('/api/media', authMiddleware, express.raw({ type: () => true, limit: '20mb' }), (req, res) => {
@@ -684,13 +800,9 @@ app.post('/api/nodes/:nodeId/send', authMiddleware, async (req, res) => {
     }
 
     const cleanPhone = normalizePhone(recipient);
-    const jid = `${cleanPhone}@s.whatsapp.net`;
 
     try {
-        if (!(await isOnWhatsApp(node, cleanPhone))) {
-            throw Object.assign(new Error('NOT_ON_WHATSAPP'), { code: 'NOT_ON_WHATSAPP' });
-        }
-        let sentMessage;
+        let mediaPayload = null;
 
         // Check if media is present
         const mediaList = Array.isArray(media) ? media.filter(m => m && (typeof m === 'object' || !m.startsWith('dummy://'))) : [];
@@ -748,55 +860,14 @@ app.post('/api/nodes/:nodeId/send', authMiddleware, async (req, res) => {
                 if (firstMedia.fileName || firstMedia.name) fileName = firstMedia.fileName || firstMedia.name;
             }
 
-            if (uploadedFile || (mediaBuffer && mediaBuffer.length > 0)) {
-                const mediaRef = uploadedFile ? { url: uploadedFile } : mediaSource(mediaBuffer);
-                const isImage = mimeType.startsWith('image/') || /\.(jpe?g|png|webp|gif)$/i.test(fileName);
-                const isVideo = mimeType.startsWith('video/') || /\.(mp4|mov|avi|mkv|3gp)$/i.test(fileName);
-                const isAudio = mimeType.startsWith('audio/') || /\.(mp3|ogg|wav|m4a|aac)$/i.test(fileName);
-
-                if (isImage) {
-                    sentMessage = await node.sock.sendMessage(jid, {
-                        image: mediaRef,
-                        caption: message || undefined,
-                        mimetype: mimeType
-                    });
-                } else if (isVideo) {
-                    sentMessage = await node.sock.sendMessage(jid, {
-                        video: mediaRef,
-                        caption: message || undefined,
-                        mimetype: mimeType
-                    });
-                } else if (isAudio) {
-                    sentMessage = await node.sock.sendMessage(jid, {
-                        audio: mediaRef,
-                        mimetype: mimeType,
-                        ptt: false
-                    });
-                } else {
-                    sentMessage = await node.sock.sendMessage(jid, {
-                        document: mediaRef,
-                        mimetype: mimeType,
-                        fileName: fileName,
-                        caption: message || undefined
-                    });
-                }
+            if (uploadedFile) {
+                mediaPayload = { file: uploadedFile, mimeType, fileName };
+            } else if (mediaBuffer && mediaBuffer.length > 0) {
+                mediaPayload = { buffer: mediaBuffer, mimeType, fileName };
             }
         }
 
-        // If no media was sent, send as text
-        if (!sentMessage) {
-            sentMessage = await node.sock.sendMessage(jid, { text: message || '' });
-        }
-
-        if (sentMessage?.key?.id && sentMessage?.message) {
-            rememberSent(node.id, sentMessage.key.id, sentMessage.message);
-            node.pendingCatchup = true;
-        }
-
-        // Return to background presence so phone notification vibrations aren't muted
-        try {
-            await markUnavailable(node.sock);
-        } catch (_) {}
+        const sentMessage = await sendOnNode(node, cleanPhone, message, mediaPayload);
 
         return res.json({
             success: true,
@@ -846,6 +917,12 @@ app.post('/api/nodes/:nodeId/presence', authMiddleware, async (req, res) => {
 // 6. Disconnect / Logout
 app.post('/api/nodes/:nodeId/disconnect', authMiddleware, async (req, res) => {
     const { nodeId } = req.params;
+    await disconnectNode(nodeId);
+    return res.json({ success: true, message: `Node ${nodeId} diputuskan dan sesi dihapus` });
+});
+
+/** Logs out, deletes the session and tells WebSocket listeners. */
+async function disconnectNode(nodeId) {
     const node = await ensureConnected(nodeId).catch(() => null) || nodeMap.get(nodeId);
     if (node) clearTimeout(node.idleTimer);
 
@@ -863,16 +940,14 @@ app.post('/api/nodes/:nodeId/disconnect', authMiddleware, async (req, res) => {
 
     nodeMap.delete(nodeId);
     broadcastStatus(nodeId, 'DISCONNECTED');
-
-    return res.json({ success: true, message: `Node ${nodeId} diputuskan dan sesi dihapus` });
-});
+}
 
 // WebSocket Server for real-time status updates
 server.on('upgrade', (request, socket, head) => {
     const pathname = request.url ? new URL(request.url, `http://${request.headers.host}`).pathname : '';
     const match = pathname.match(/^\/ws\/nodes\/([a-zA-Z0-9_\-]+)$/);
 
-    if (match && !isAuthorized(request.headers)) {
+    if (match && !isAuthorized(request.headers, request.socket.remoteAddress)) {
         socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
         socket.destroy();
     } else if (match) {
