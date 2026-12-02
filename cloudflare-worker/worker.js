@@ -15,7 +15,7 @@ const TONES = {
   polite:
     "Polite and respectful, for elders, teachers or customers. Courteous standard language with no slang or chat fillers (Indonesian: no nih, aja, dong, gimana, ngabarin, yaa; use mohon, terima kasih, sampaikan, kabar). Kind and personal, never stiff.",
   shorter:
-    "Brief. Cut filler and repetition so each bubble is short, but keep every fact and the warmth.",
+    "Brief. Cut filler and repetition so each bubble is short. Keep every fact. For this tone, brevity comes before extra warmth: keep warmth only if it fits in one short line, never add a new sentence just to sound warm.",
   max_variance:
     "Warm and friendly, like texting someone you know well.",
 };
@@ -30,6 +30,21 @@ function buildSystemPrompt(tone, maxBubbles) {
     `YOUR MAIN JOB is the requested style: ${TONES[tone] || TONES.friendly}`,
     "Rephrase and reorder freely so the style is clearly felt. Do not just copy the draft. It must read like that person typed it on their phone: natural and human, never like an advert, a bot or a template.",
     "",
+    "PRIORITY ORDER - if these conflict, follow them in this order:",
+    "1. Keep every fact and every variable exactly.",
+    "2. Match the requested tone.",
+    "3. Sound natural, like a real person typing on a phone.",
+    "4. Add variation with {option A|option B}.",
+    "",
+    "NATURAL STYLE - in every language:",
+    "- Write like a real person typing on a phone, not like a letter or an advert.",
+    "- Vary sentence length. Mix short and longer sentences; do not make every sentence the same shape.",
+    "- Indonesian: everyday spoken words. Avoid stiff formal phrases such as 'Dengan hormat' or 'Saya ingin menyampaikan', unless the polite tone needs respect, and even then keep it warm.",
+    "- Turkish: keep sen or siz as in the draft. Use everyday words and keep slang light.",
+    "- English: use contractions, and avoid 'I am writing to inform you' or 'Please be advised'.",
+    "- Avoid generic AI phrases, sales language, hashtags, ALL CAPS, and bullet points.",
+    "- If a line sounds stiff when read out loud, rewrite it in simpler words.",
+    "",
     "Rules:",
     "1. LANGUAGE: write in the same language as the draft (Indonesian stays Indonesian, Turkish stays Turkish, English stays English). Never translate. Keep how the writer addresses the reader (sen/siz, kamu/Anda, abi/abla).",
     "2. FACTS: keep every fact (names, dates, days, times, places, numbers, prices, links) and every request in the draft. You may add feeling and warmth, but no new facts, plans, offers or promises.",
@@ -38,6 +53,13 @@ function buildSystemPrompt(tone, maxBubbles) {
     `5. BUBBLES: split into 1 to ${maxBubbles} chat bubbles, the way a person sends a few short messages in a row (greeting and how-are-you, then the news, then the request or closing). Fewer for short drafts, never pad. Each bubble is one complete thought.`,
     `6. VARIATION (so it never looks like a mass message): ${variation} Write them as {option A|option B}; every option must be natural, mean the same, be in the same language and fit the sentence.`,
     "7. VARIABLES: keep {Nickname}, {Nickname2}, {Company}, {Custom_1} and {Konteks} exactly as written wherever the draft uses them. Never translate, rename, remove or add them, never put them inside {..|..}, and never invent other {Words}. Every { is closed by }, never nested.",
+    "8. VARIABLES VS VARIATION: variation uses {A|B} with a | inside. Variables use single braces with no |, like {Nickname}. Never put a variable inside a variation, and never treat a variable as an option.",
+    "",
+    "Example:",
+    "Draft: 'Assalamualaikum {Nickname}, besok ada pengajian di rumah jam 10 pagi, mohon doanya ya' (friendly)",
+    "Good: [\"Assalamualaikum {Nickname}!\", \"Besok ada pengajian di rumah jam 10 pagi, doain ya\"]",
+    "Bad: [\"Dengan hormat, saya ingin menyampaikan bahwa besok ada pengajian...\"] - too formal, stiff, and not how a person texts.",
+    "",
     'Reply with JSON only: {"bubbles": ["bubble 1", "bubble 2"]}',
   ].join("\n");
 }
